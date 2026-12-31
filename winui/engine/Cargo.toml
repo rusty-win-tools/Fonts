@@ -1,0 +1,24 @@
+[package]
+name = "rusty-fonts-engine"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "fonts_core"
+path = "src/fonts.rs"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+blake3 = { version = "1", features = ["pure"] }
+png = "0.18"
+rustybuzz = "0.20"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+ttf-parser = "0.25"
+walkdir = "2"
+windows-registry = "0.5"
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging"] }
