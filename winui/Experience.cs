@@ -11,14 +11,23 @@ namespace RustyPreview;
 public sealed partial class MainWindow
 {
     private enum View { Library, Specimen, Compare, Glyphs, Collections, Active }
-    private readonly Grid studio = new() { RowSpacing = 12 };
+    private readonly Grid studio = new();
     private readonly ContentControl content = new()
     {
         HorizontalContentAlignment = HorizontalAlignment.Stretch,
         VerticalContentAlignment = VerticalAlignment.Stretch
     };
     private readonly TextBlock status = Caption("");
-    private readonly Grid library = new() { ColumnSpacing = 16 };
+    private const double LibrarySplit = 688;
+    private double SurfaceWidth => PageSurface.ActualWidth > 0 ? PageSurface.ActualWidth : 900;
+    private static double ListWidth(double width) => Math.Clamp((width - 12) * .39, 294, 440);
+    private int LibraryProofWidth() => PreviewWidth(SurfaceWidth - 36 - (SurfaceWidth < LibrarySplit ? 0 : ListWidth(SurfaceWidth) + 12));
+    private readonly Grid library = new() { RowSpacing = 12 };
+    private Grid resultsArea = new();
+    private readonly ScrollViewer libraryStart = new()
+    {
+        HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center
+    };
     private readonly StackPanel details = new() { Spacing = 12 };
     private readonly ScrollViewer detailScroll = Scroll();
     private readonly TextBox search = new() { PlaceholderText = "Family, style, maker or file", MaxLength = 128 };
@@ -26,10 +35,10 @@ public sealed partial class MainWindow
     private readonly ComboBox kind = Options("Style", "Any style", "Monospace", "Variable", "Italic", "Bold", "Light");
     private readonly ComboBox script = Options("Script sample", "Any script");
     private readonly ComboBox sort = Options("Sort by", "Family", "Weight", "Glyph count", "File size");
-    private readonly ListView choices = new() { SelectionMode = ListViewSelectionMode.Single };
+    private readonly ListView choices = new() { SelectionMode = ListViewSelectionMode.Single, ItemContainerStyle = StyleFor("ResultItem") };
     private readonly Button previous = IconButton("\uE76B", "Previous result page");
     private readonly Button following = IconButton("\uE76C", "Next result page");
-    private readonly TextBlock matches = Caption("");
+    private readonly TextBlock matches = RustyUi.Cell("", muted: true);
     private readonly ScrollViewer organizerPage = Scroll();
     private readonly ScrollViewer activePage = Scroll();
     private readonly List<(string Key, string Title, string Info)> comparisons = [];
@@ -52,10 +61,29 @@ public sealed partial class MainWindow
     private bool Favorite(string key) => Organizer.GetProperty("favorites").EnumerateArray().Any(f => f.GetString() == key);
     private static string Text(JsonElement item, string key) => item.GetProperty(key).GetString() ?? "";
     private static TextBlock Paragraph(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap };
-    private static ScrollViewer Scroll() => new() { Padding = new(0, 0, 12, 16) };
+    private static ScrollViewer Scroll() => new() { Padding = new(0, 0, 12, 12), HorizontalContentAlignment = HorizontalAlignment.Stretch };
+    private static TextBlock Hint(string text)
+    {
+        var hint = Caption(text);
+        hint.TextWrapping = TextWrapping.Wrap;
+        hint.TextTrimming = TextTrimming.None;
+        return hint;
+    }
+
+    private static TextBlock FaceTitle(string title)
+    {
+        var label = Heading(title);
+        label.TextWrapping = TextWrapping.Wrap;
+        label.TextTrimming = TextTrimming.None;
+        return label;
+    }
+
+    private static Grid Datum(string label, string value, bool numeric = false) =>
+        RustyUi.Cells((Hint(label), 1), (numeric ? RustyUi.Cell(value, numeric: true) : Paragraph(value), numeric ? .7 : 2));
+
     private static ComboBox Options(string header, params string[] values) => new()
     {
-        Header = header, ItemsSource = values, SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch
+        Header = header, ItemsSource = values, SelectedIndex = 0, MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Stretch
     };
 
     private static StackPanel Column(params UIElement[] elements)
@@ -65,22 +93,16 @@ public sealed partial class MainWindow
         return box;
     }
 
-    private static StackPanel Strip(params UIElement[] elements)
+    private static Grid WithActions(FrameworkElement label, FrameworkElement actions, double breakpoint = 515)
     {
-        var bar = Column(elements);
-        bar.Orientation = Orientation.Horizontal;
-        bar.Spacing = 8;
-        return bar;
-    }
-
-    private static Grid Pair(FrameworkElement first, FrameworkElement second)
-    {
-        var grid = new Grid { ColumnSpacing = 12 };
-        grid.ColumnDefinitions.Add(new());
-        grid.ColumnDefinitions.Add(new());
-        Grid.SetColumn(second, 1);
-        grid.Children.Add(first);
-        grid.Children.Add(second);
+        var grid = RustyUi.Pair(label, actions, breakpoint);
+        grid.SizeChanged += (_, args) =>
+        {
+            bool stacked = args.NewSize.Width < breakpoint;
+            grid.ColumnDefinitions[1].Width = stacked ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+            actions.HorizontalAlignment = stacked ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+            if (actions is Panel) actions.MaxWidth = args.NewSize.Width * (stacked ? 1 : .68);
+        };
         return grid;
     }
 
@@ -136,6 +158,7 @@ public sealed partial class MainWindow
         status.VerticalAlignment = VerticalAlignment.Center;
         activity = Row(new ProgressBar { IsIndeterminate = true, Width = 90, VerticalAlignment = VerticalAlignment.Center }, status, stop);
         activity.Visibility = Visibility.Collapsed;
+        activity.Margin = new Thickness(0, 0, 0, 10);
         studio.RowDefinitions.Add(new() { Height = GridLength.Auto });
         studio.RowDefinitions.Add(new());
         Grid.SetRow(content, 1);
@@ -145,11 +168,14 @@ public sealed partial class MainWindow
         BuildProofDesk();
         BuildGlyphDesk();
 
+        var files = ActionButton("Add fonts…", AddFilesAsync, true);
+        var folder = ActionButton("Folder…", AddFolderAsync);
+        ToolTipService.SetToolTip(files, "Add local font files (Ctrl+O)");
+        ToolTipService.SetToolTip(folder, "Index a local folder (Ctrl+Shift+O)");
+        var buttons = RustyUi.Toolbar(files, folder, ActionButton("Index installed", IndexInstalledAsync));
         void Register(View target, string title, string glyph)
         {
             var holder = new Grid();
-            var buttons = Strip(ActionButton("Add fonts…", AddFilesAsync, true), ActionButton("Folder…", AddFolderAsync),
-                ActionButton("Index installed", IndexInstalledAsync));
             AddPage(title, glyph, holder, () =>
             {
                 owner?.Children.Clear();
@@ -368,8 +394,7 @@ public sealed partial class MainWindow
 
     private void BuildLibrary()
     {
-        var panel = new Grid { RowSpacing = 10 };
-        panel.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        var panel = new Grid { RowSpacing = 8 };
         panel.RowDefinitions.Add(new());
         panel.RowDefinitions.Add(new() { Height = GridLength.Auto });
         AutomationProperties.SetName(search, "Search families, styles, makers and file names");
@@ -387,7 +412,13 @@ public sealed partial class MainWindow
         foreach (var box in new[] { source, kind, script, sort }) box.SelectionChanged += (_, _) => ScheduleStudioRefresh(filter: true);
         apply.Click += async (_, _) => await GuardAsync(() => ApplyFiltersAsync(false));
         reset.Click += async (_, _) => await GuardAsync(() => ApplyFiltersAsync(true));
-        var filters = Column(Row(apply, search, reset), Pair(source, kind), Pair(script, sort));
+        var query = Row(apply, search, reset);
+        query.VerticalAlignment = VerticalAlignment.Bottom;
+        var filters = RustyUi.Pair(RustyUi.Pair(source, kind, 264), RustyUi.Pair(script, sort, 264), 540);
+        var tools = Scroll();
+        tools.Padding = new Thickness(0);
+        tools.Content = RustyUi.Inset(RustyUi.Pair(query, filters, 840, .46));
+        library.SizeChanged += (_, args) => tools.MaxHeight = args.NewSize.Height * .42;
         choices.SelectionChanged += async (_, _) =>
         {
             int index = choices.SelectedIndex;
@@ -404,19 +435,30 @@ public sealed partial class MainWindow
         choices.DoubleTapped += (_, _) => { if (HasFace && !busy) GoTo((int)View.Specimen); };
         previous.Click += async (_, _) => await GuardAsync(() => ResultsPageAsync(-1));
         following.Click += async (_, _) => await GuardAsync(() => ResultsPageAsync(1));
-        matches.VerticalAlignment = VerticalAlignment.Center;
+        matches.TextAlignment = TextAlignment.Center;
         var navigation = Row(previous, matches, following);
-        Grid.SetRow(choices, 1);
-        Grid.SetRow(navigation, 2);
-        panel.Children.Add(filters);
+        Grid.SetRow(navigation, 1);
         panel.Children.Add(choices);
         panel.Children.Add(navigation);
-        library.ColumnDefinitions.Add(new() { Width = new GridLength(320) });
-        library.ColumnDefinitions.Add(new());
+        var results = Card(panel);
+        results.Padding = new Thickness(6);
         detailScroll.Content = Column(libraryEditor, details);
-        Grid.SetColumn(detailScroll, 1);
-        library.Children.Add(panel);
-        library.Children.Add(detailScroll);
+        resultsArea = RustyUi.Pair(results, detailScroll, LibrarySplit);
+        resultsArea.RowDefinitions[0].Height = new GridLength(1, GridUnitType.Star);
+        resultsArea.RowDefinitions[1].Height = new GridLength(0);
+        resultsArea.SizeChanged += (_, args) =>
+        {
+            bool stacked = args.NewSize.Width < LibrarySplit;
+            resultsArea.ColumnDefinitions[0].Width = stacked ? new GridLength(1, GridUnitType.Star) : new GridLength(ListWidth(args.NewSize.Width));
+            resultsArea.RowDefinitions[1].Height = stacked ? new GridLength(1.25, GridUnitType.Star) : new GridLength(0);
+        };
+        library.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        library.RowDefinitions.Add(new());
+        Grid.SetRow(resultsArea, 1);
+        Grid.SetRow(libraryStart, 1);
+        library.Children.Add(tools);
+        library.Children.Add(resultsArea);
+        library.Children.Add(libraryStart);
     }
 
     private void ResetFilters()
@@ -451,7 +493,8 @@ public sealed partial class MainWindow
         rows = result.GetProperty("items");
         resultPage = result.GetProperty("page").GetInt32();
         int pages = result.GetProperty("pages").GetInt32();
-        matches.Text = $"{result.GetProperty("count")} of {loaded.Count} faces" + (pages > 1 ? $"  ·  {resultPage + 1} / {pages}" : "");
+        matches.Text = $"{result.GetProperty("count")} of {loaded.Count} {(loaded.Count == 1 ? "face" : "faces")}" +
+            (pages > 1 ? $"  ·  {resultPage + 1} / {pages}" : "");
         previous.IsEnabled = resultPage > 0;
         following.IsEnabled = resultPage + 1 < pages;
         ResetCardQueue();
@@ -482,15 +525,23 @@ public sealed partial class MainWindow
 
     private StackPanel EmptyFace()
     {
-        var empty = Column(new FontIcon { Glyph = "\uE8D2", FontSize = 54 }, Heading(loaded.Count == 0 ? "Start a type library" : "Choose a face"),
-            Paragraph(loaded.Count == 0
-                ? "Drop local TTF, OTF, TTC or OTC files or folders, or index installed Windows fonts. Previews use actual outlines without registering the files."
-                : "Select a matching typeface in Library or clear the current filters."));
-        if (view != View.Library) empty.Children.Add(Navigate("Open library", View.Library));
-        else if (loaded.Count == 0) empty.Children.Add(ActionButton("Add fonts…", AddFilesAsync, true));
-        else empty.Children.Add(ActionButton("Clear filters", () => ApplyFiltersAsync(true)));
+        var message = loaded.Count == 0
+            ? RustyUi.Empty("\uE8D2", "Drop fonts or a folder here",
+                "Browse local TTF, OTF, TTC or OTC files, or index installed Windows fonts. Previewing a face does not activate or install it.")
+            : RustyUi.Empty("\uE721", "No matching faces", "Clear the filters in Library to browse all indexed faces.");
+        var actions = RustyUi.Toolbar();
+        if (view != View.Library) actions.Children.Add(Navigate("Open library", View.Library));
+        else if (loaded.Count == 0)
+        {
+            actions.Children.Add(ActionButton("Add fonts…", AddFilesAsync, true));
+            actions.Children.Add(ActionButton("Index installed", IndexInstalledAsync));
+        }
+        else actions.Children.Add(ActionButton("Clear filters", () => ApplyFiltersAsync(true)));
         if (Organizer.GetProperty("remembered").GetArrayLength() > 0)
-            empty.Children.Add(ActionButton("Reopen saved paths", ReopenAsync));
+            actions.Children.Add(ActionButton("Reopen saved paths", ReopenAsync));
+        actions.HorizontalAlignment = HorizontalAlignment.Center;
+        var empty = Column(message, actions);
+        empty.MaxWidth = 490;
         return empty;
     }
 
@@ -498,25 +549,33 @@ public sealed partial class MainWindow
     {
         details.Children.Clear();
         detailScroll.ChangeView(null, 0, null);
-        libraryEditor.Visibility = ShowIf(loaded.Count > 0);
+        resultsArea.Visibility = ShowIf(HasFace);
+        libraryStart.Visibility = ShowIf(!HasFace);
         if (!HasFace || selected == null)
         {
-            details.Children.Add(Card(EmptyFace()));
+            libraryStart.Content = EmptyFace();
             return;
         }
-        var title = Heading(Text(face, "title"));
-        title.TextWrapping = TextWrapping.Wrap;
-        details.Children.Add(title);
-        details.Children.Add(Strip(Navigate("Specimen", View.Specimen), Navigate("Glyphs", View.Glyphs), Navigate($"Compare ({comparisons.Count})", View.Compare)));
-        details.Children.Add(SelectionButtons());
-        details.Children.Add(await SwatchAsync(selected, Text(face, "title"), SampleSize, 3, PreviewWidth(390)));
+        libraryStart.Content = null;
+        details.Children.Add(FaceTitle(Text(face, "title")));
+        details.Children.Add(await SwatchAsync(selected, Text(face, "title"), SampleSize, 3, LibraryProofWidth()));
+        details.Children.Add(SelectionButtons(Navigate("Specimen", View.Specimen), Navigate("Glyphs", View.Glyphs),
+            Navigate($"Compare ({comparisons.Count})", View.Compare)));
         details.Children.Add(Metadata());
     }
 
-    private StackPanel SelectionButtons() => Strip(
-        ActionButton(selected != null && Favorite(selected) ? "★ Favorited" : "☆ Favorite", FavoriteAsync),
-        ActionButton(selected != null && Compared(selected) ? "Compared" : "Compare +", CompareSelectedAsync),
-        CollectMenu());
+    private Panel SelectionButtons(params UIElement[] extra)
+    {
+        bool compared = selected != null && Compared(selected);
+        bool favorite = selected != null && Favorite(selected);
+        var star = ActionButton(favorite ? "★ Favorited" : "☆ Favorite", FavoriteAsync);
+        var compare = ActionButton(compared ? "Compared" : "Compare +", CompareSelectedAsync);
+        ToolTipService.SetToolTip(star, favorite ? "Remove favorite (Ctrl+D)" : "Add favorite (Ctrl+D)");
+        ToolTipService.SetToolTip(compare, compared ? "Remove from comparison (Ctrl+E)" : "Add to comparison (Ctrl+E)");
+        var buttons = RustyUi.Toolbar(star, compare, CollectMenu());
+        foreach (var element in extra) buttons.Children.Add(element);
+        return buttons;
+    }
 
     private Task FavoriteAsync()
     {

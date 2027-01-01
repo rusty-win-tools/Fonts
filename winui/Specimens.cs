@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -26,26 +25,26 @@ public sealed partial class MainWindow
     private readonly StackPanel proofs = new() { Spacing = 12 };
     private readonly TextBox sample = new()
     {
-        Header = "Specimen", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 80,
+        Header = "Sample text", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 80,
         MaxHeight = 188, Text = Presets[0].Text, MaxLength = 1200
     };
-    private readonly ComboBox sampleList = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly ComboBox sampleList = new() { Header = "Built-in or saved sample", MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly NumberBox fontSize = new()
     {
-        Header = "Size (px)", Minimum = 12, Maximum = 120, Value = 44, Width = 104,
+        Header = "Size (px)", Minimum = 12, Maximum = 120, Value = 44, MinWidth = 104,
         SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact
     };
     private readonly NumberBox tracking = new()
     {
-        Header = "Tracking (‰ em)", Minimum = -80, Maximum = 200, Value = 0, Width = 130,
+        Header = "Tracking (‰ em)", Minimum = -80, Maximum = 200, Value = 0, MinWidth = 116,
         SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact
     };
     private readonly CheckBox kerning = new() { Content = "Kerning", IsChecked = true, MinWidth = 0 };
     private readonly CheckBox ligatures = new() { Content = "Ligatures", IsChecked = true, MinWidth = 0 };
     private readonly CheckBox reverse = new() { Content = "Reverse", MinWidth = 0 };
-    private readonly CheckBox waterfall = new() { Content = "Size waterfall" };
-    private readonly CheckBox pairs = new() { Content = "Side by side" };
-    private readonly TextBlock refreshHint = Caption("");
+    private readonly CheckBox waterfall = new() { Content = "Size waterfall", MinWidth = 0 };
+    private readonly CheckBox pairs = new() { Content = "Side by side", MinWidth = 0 };
+    private readonly TextBlock refreshHint = Hint("");
     private bool axesExpanded;
     private string SampleText => sample.Text.ReplaceLineEndings("\n");
     private int SampleSize => double.IsFinite(fontSize.Value) ? (int)Math.Round(fontSize.Value) : 44;
@@ -57,21 +56,31 @@ public sealed partial class MainWindow
     private void BuildProofDesk()
     {
         AutomationProperties.SetName(sampleList, "Built-in and saved specimens");
-        var load = Row(ActionButton("Use sample", ApplySampleAsync), sampleList, ActionButton("Save text", SaveSampleAsync));
-        var controls = Strip(specimenSize, tracking, kerning, ligatures, reverse);
-        var render = Row(Strip(waterfall, pairs), refreshHint, ActionButton("Preview", RefreshAsync, true));
+        ToolTipService.SetToolTip(sample, "Enter up to 600 characters. The preview updates as you type.");
+        ToolTipService.SetToolTip(reverse, "Show light lettering on a dark proof");
+        ToolTipService.SetToolTip(waterfall, "Compare the selected face at 16, 24, 36, 54 and 72 px");
+        ToolTipService.SetToolTip(pairs, "Arrange proofs in two columns when space permits");
+        var load = Column(sampleList, RustyUi.Toolbar(ActionButton("Use sample", ApplySampleAsync), ActionButton("Save text", SaveSampleAsync)));
+        specimenSample.VerticalContentAlignment = VerticalAlignment.Stretch;
+        var editor = RustyUi.Pair(specimenSample, load, 625, 1.7);
+        var measures = RustyUi.Tiles(new FrameworkElement[] { specimenSize, tracking }, 124, 2);
         refreshHint.VerticalAlignment = VerticalAlignment.Center;
-        proofDesk.Content = Column(proofHeading, specimenSample, load, controls, axesPanel, render, proofs);
-        void Dirty()
-        {
-            refreshHint.Text = "Updating preview…";
-            ScheduleStudioRefresh();
-        }
-        foreach (var toggle in new[] { kerning, ligatures, reverse, waterfall, pairs }) toggle.Click += (_, _) => Dirty();
+        var switches = RustyUi.Toolbar(kerning, ligatures, reverse, waterfall, pairs, ActionButton("Preview", RefreshAsync, true), refreshHint);
+        switches.VerticalAlignment = VerticalAlignment.Bottom;
+        var controls = RustyUi.Pair(measures, switches, 625, .76);
+        proofDesk.Content = Column(proofHeading, RustyUi.Inset(Column(editor, controls)), axesPanel, proofs);
+        foreach (var toggle in new[] { kerning, ligatures, reverse, waterfall, pairs }) toggle.Click += (_, _) => MarkProofDirty();
         sample.BeforeTextChanging += (_, args) => args.Cancel = !FitsSample(args.NewText);
-        sample.TextChanged += (_, _) => Dirty();
-        tracking.ValueChanged += (_, _) => Dirty();
-        fontSize.ValueChanged += (_, _) => Dirty();
+        sample.TextChanged += (_, _) => MarkProofDirty();
+        tracking.ValueChanged += (_, _) => MarkProofDirty();
+        fontSize.ValueChanged += (_, _) => MarkProofDirty();
+    }
+
+    private void MarkProofDirty()
+    {
+        refreshHint.Text = "Updating preview…";
+        refreshHint.Visibility = Visibility.Visible;
+        ScheduleStudioRefresh();
     }
 
     private void PopulateSamples()
@@ -94,8 +103,7 @@ public sealed partial class MainWindow
 
     private Task SaveSampleAsync() => OrganizeAsync(new { kind = "save_sample", text = SampleText });
 
-    private int PreviewWidth(int padding) =>
-        (int)Math.Clamp((PageSurface.ActualWidth > 0 ? PageSurface.ActualWidth : 900) - padding, 190, 1600);
+    private static int PreviewWidth(double width) => (int)Math.Clamp(width, 120, 1600);
 
     private static async Task<BitmapImage> BitmapAsync(JsonElement png)
     {
@@ -125,9 +133,8 @@ public sealed partial class MainWindow
 
     private async Task<FrameworkElement> SwatchAsync(string key, string title, int size, int lineCount, int width)
     {
-        if (string.IsNullOrWhiteSpace(sample.Text)) return Card(Paragraph("Enter a specimen to preview this face."));
+        if (string.IsNullOrWhiteSpace(sample.Text)) return RustyUi.Inset(Hint("Enter sample text or choose a saved specimen to see this face."));
         int density = SampleDensity;
-        bool inverted = reverse.IsChecked == true;
         JsonElement result;
         try
         {
@@ -135,7 +142,7 @@ public sealed partial class MainWindow
         }
         catch (PreviewException error) when (!error.Disconnected)
         {
-            return Card(Paragraph(error.Message));
+            return RustyUi.Inset(Paragraph(error.Message));
         }
         var image = new Image
         {
@@ -143,17 +150,14 @@ public sealed partial class MainWindow
             Height = result.GetProperty("height").GetInt32() * 100.0 / density, HorizontalAlignment = HorizontalAlignment.Left
         };
         AutomationProperties.SetName(image, $"{title} · {size} px · {SampleText}");
-        var surface = new Border
-        {
-            Child = image, Background = new SolidColorBrush(inverted ? Colors.Black : Colors.White),
-            CornerRadius = new(8), Padding = new(10, 6, 10, 6)
-        };
+        var surface = RustyUi.Inset(image);
+        surface.Padding = new Thickness(10, 6, 10, 6);
         string coverage = result.GetProperty("count").GetInt32() == 0
             ? "All characters mapped"
             : $"{result.GetProperty("count")} unmapped: {string.Join("  ", result.GetProperty("missing").EnumerateArray().Select(m => m.GetString()))}";
         if (!result.GetProperty("ink").GetBoolean()) coverage = "No outlines available for this text. " + coverage;
         if (result.GetProperty("clipped").GetBoolean()) coverage += "  ·  Preview clipped";
-        return Column(surface, Paragraph($"{size} px  ·  {coverage}"));
+        return Column(surface, RustyUi.Cells((Hint(coverage), 4), (RustyUi.Cell($"{size} px", numeric: true), 1)));
     }
 
     private void DrawAxes()
@@ -166,7 +170,8 @@ public sealed partial class MainWindow
             values = axes.EnumerateArray().Select(a => a.GetProperty("default").GetDouble()).ToArray();
             variations.Add(key, values);
         }
-        var editor = Column(Paragraph("Adjustments affect the rendered specimen and glyphs, not the local file or other apps."));
+        var editor = Column(Hint("Adjustments affect the rendered specimen and glyphs, not the local file or other apps."));
+        var sliders = new List<FrameworkElement>();
         for (int i = 0; i < axes.GetArrayLength(); ++i)
         {
             int index = i;
@@ -177,17 +182,19 @@ public sealed partial class MainWindow
                 Header = $"{Text(axis, "name")} · {Text(axis, "tag")}", Minimum = min, Maximum = max,
                 StepFrequency = (max - min) / 400, Value = values[i]
             };
-            var value = Label($"{slider.Value:0.##}");
-            value.Width = 88;
+            var value = RustyUi.Cell($"{slider.Value:0.##}", numeric: true);
             slider.ValueChanged += (_, _) =>
             {
                 value.Text = $"{slider.Value:0.##}";
                 values[index] = slider.Value;
-                refreshHint.Text = "Updating preview…";
-                ScheduleStudioRefresh();
+                MarkProofDirty();
             };
-            editor.Children.Add(Row(value, slider, Caption($"{min:0.##}–{max:0.##}")));
+            var range = Hint($"{min:0.##} – {max:0.##}");
+            var control = Column(slider, range);
+            control.Spacing = 0;
+            sliders.Add(RustyUi.Cells((control, 3), (value, 1)));
         }
+        editor.Children.Add(RustyUi.Tiles(sliders, 275, 2));
         editor.Children.Add(ActionButton("Reset axes", () =>
         {
             variations.Remove(key);
@@ -210,8 +217,8 @@ public sealed partial class MainWindow
         proofs.Children.Clear();
         waterfall.Visibility = ShowIf(!compare);
         pairs.Visibility = ShowIf(compare);
-        refreshHint.Text = "";
-        int width = PreviewWidth(55);
+        refreshHint.Visibility = Visibility.Collapsed;
+        double available = SurfaceWidth - 12;
         if (compare)
         {
             var clear = ActionButton("Clear", () => WorkAsync("Clearing comparison…", () =>
@@ -220,24 +227,25 @@ public sealed partial class MainWindow
                 return Task.CompletedTask;
             }));
             clear.IsEnabled = comparisons.Count > 0;
-            proofHeading.Children.Add(Row(Heading($"{comparisons.Count} of 8 faces"), new Grid(),
-                Strip(Navigate("Choose faces", View.Library), Navigate("Collections", View.Collections), clear)));
+            proofHeading.Children.Add(WithActions(Heading($"{comparisons.Count} of 8 faces"),
+                RustyUi.Toolbar(Navigate("Choose faces", View.Library), Navigate("Collections", View.Collections), clear)));
             if (selected != null && HasFace && !Compared(selected) && comparisons.Count < 8)
-                proofHeading.Children.Add(ActionButton($"Add selected · {Text(face, "title")}", CompareSelectedAsync));
+                proofHeading.Children.Add(WithActions(Paragraph($"Selected: {Text(face, "title")}"), ActionButton("Add selected", CompareSelectedAsync), 365));
             if (comparisons.Count == 0)
             {
-                proofs.Children.Add(Card(Column(Heading("Compare the same text"), Paragraph("Choose Compare + on two or more faces in Library."),
-                    Navigate("Choose faces", View.Library))));
+                proofs.Children.Add(RustyUi.Empty("\uE8A9", "Compare the same text",
+                    "Choose faces in Library and use Compare + to add up to eight. Each proof uses the same text, size and spacing."));
                 return;
             }
-            bool paired = pairs.IsChecked == true;
-            int cardWidth = (paired ? (width - 12) / 2 : width) - 46;
-            FrameworkElement? first = null;
+            const double minCard = 320;
+            bool paired = pairs.IsChecked == true && comparisons.Count > 1 && available >= minCard * 2 + 12;
+            int cardWidth = PreviewWidth((paired ? (available - 12) / 2 : available) - 54);
+            var cards = new List<FrameworkElement>();
             for (int i = 0; i < comparisons.Count; i++)
             {
                 int index = i;
                 var entry = comparisons[i];
-                var remove = IconButton("\uE711", "Remove from comparison");
+                var remove = IconButton("\uE711", $"Remove {entry.Title} from comparison");
                 remove.Click += async (_, _) => await GuardAsync(() => WorkAsync("Removing face…", () =>
                 {
                     comparisons.RemoveAll(f => f.Key == entry.Key);
@@ -254,29 +262,24 @@ public sealed partial class MainWindow
                 down.IsEnabled = index + 1 < comparisons.Count;
                 up.Click += async (_, _) => await GuardAsync(() => MoveComparisonAsync(index, index - 1));
                 down.Click += async (_, _) => await GuardAsync(() => MoveComparisonAsync(index, index + 1));
-                var card = Card(Column(Label(entry.Title), Caption(entry.Info),
+                var card = Card(Column(FaceTitle(entry.Title), Hint(entry.Info),
                     await SwatchAsync(entry.Key, entry.Title, SampleSize, paired ? 3 : 2, cardWidth),
-                    Strip(open, up, down, remove)));
-                if (!paired) proofs.Children.Add(card);
-                else if (first == null) first = card;
-                else
-                {
-                    proofs.Children.Add(Pair(first, card));
-                    first = null;
-                }
+                    RustyUi.Toolbar(open, up, down, remove)));
+                cards.Add(card);
             }
-            if (first != null) proofs.Children.Add(Pair(first, new Grid()));
+            proofs.Children.Add(RustyUi.Tiles(cards, minCard, pairs.IsChecked == true ? 2 : 1));
             return;
         }
         if (!HasFace || selected == null)
         {
-            proofHeading.Children.Add(Card(EmptyFace()));
+            proofHeading.Children.Add(EmptyFace());
             return;
         }
         string title = Text(face, "title");
-        proofHeading.Children.Add(FaceNavigation(title, View.Glyphs));
-        proofHeading.Children.Add(Strip(SelectionButtons(), Navigate("Library", View.Library), Navigate("Compare", View.Compare)));
+        proofHeading.Children.Add(WithActions(FaceNavigation(title, View.Glyphs),
+            SelectionButtons(Navigate("Library", View.Library), Navigate("Compare", View.Compare)), 910));
         DrawAxes();
+        int width = PreviewWidth(available - 20);
         proofs.Children.Add(await SwatchAsync(selected, title, SampleSize, SampleText.Length > 90 ? 5 : 3, width));
         if (waterfall.IsChecked == true)
         {
@@ -299,40 +302,55 @@ public sealed partial class MainWindow
         string family = Text(face, "family");
         string path = Text(face, "path");
         string key = Text(face, "key");
-        var panel = Column(Heading("Face details"), Paragraph(Text(face, "full")),
-            Paragraph($"{face.GetProperty("outline")}  ·  {face.GetProperty("weight")}  ·  {face.GetProperty("width")}" +
+        var metrics = new[]
+        {
+            Datum("Glyphs", $"{face.GetProperty("glyphs").GetInt32():N0}", true),
+            Datum("Units / em", $"{face.GetProperty("em").GetInt32():N0}", true),
+            Datum("Ascender", $"{face.GetProperty("ascender").GetInt32():N0}", true),
+            Datum("Descender", $"{face.GetProperty("descender").GetInt32():N0}", true)
+        };
+        string full = Text(face, "full");
+        var panel = Column(Heading("Face details"));
+        if (!string.IsNullOrWhiteSpace(full) && full != Text(face, "title")) panel.Children.Add(Paragraph(full));
+        panel.Children.Add(Hint($"{face.GetProperty("outline")}  ·  Weight {face.GetProperty("weight")}  ·  {face.GetProperty("width")}" +
                 (face.GetProperty("mono").GetBoolean() ? "  ·  Monospace" : "") +
-                (face.GetProperty("italic").GetBoolean() ? "  ·  Italic" : "")),
-            Paragraph($"{face.GetProperty("glyphs")} glyphs  ·  {face.GetProperty("em")} units/em\n" +
-                $"Ascender {face.GetProperty("ascender")}  ·  Descender {face.GetProperty("descender")}"),
-            Paragraph($"PostScript: {Value(face, "postscript")}\nDesigner: {Value(face, "designer")}\n" +
-                $"Maker: {Value(face, "maker")}\nVersion: {Value(face, "version")}\nEmbedding: {Value(face, "embedding")}"));
+                (face.GetProperty("italic").GetBoolean() ? "  ·  Italic" : "")));
+        panel.Children.Add(RustyUi.Inset(RustyUi.Tiles(metrics, 146, 4)));
+        panel.Children.Add(Datum("PostScript", Value(face, "postscript")));
+        panel.Children.Add(Datum("Designer", Value(face, "designer")));
+        panel.Children.Add(Datum("Maker", Value(face, "maker")));
+        panel.Children.Add(Datum("Version", Value(face, "version")));
+        panel.Children.Add(Datum("Embedding", Value(face, "embedding")));
         string scripts = string.Join(", ", face.GetProperty("scripts").EnumerateArray().Select(s => s.GetString()));
-        panel.Children.Add(Paragraph($"Representative scripts: {(scripts.Length > 0 ? scripts : "None")}"));
+        panel.Children.Add(Datum("Script samples", scripts.Length > 0 ? scripts : "None"));
         panel.Children.Add(new Expander
         {
             Header = "License metadata", HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Content = Paragraph(Value(face, "license") + "\n\nCheck the actual license. Metadata and embedding flags do not grant permission.")
         });
-        panel.Children.Add(Paragraph($"{face.GetProperty("source")}  ·  {face.GetProperty("bytes").GetInt64():N0} bytes  ·  " +
-            $"Face {face.GetProperty("index").GetInt32() + 1} of {face.GetProperty("fileFaces")}\n{path}"));
-        panel.Children.Add(Strip(CopyButton("Copy family", family), CopyButton("Copy path", path)));
+        var location = Paragraph(path);
+        location.IsTextSelectionEnabled = true;
+        panel.Children.Add(Hint($"{face.GetProperty("source")}  ·  {face.GetProperty("bytes").GetInt64():N0} bytes  ·  " +
+            $"Face {face.GetProperty("index").GetInt32() + 1} of {face.GetProperty("fileFaces")}"));
+        panel.Children.Add(location);
+        var actions = RustyUi.Toolbar(CopyButton("Copy family", family), CopyButton("Copy path", path));
+        panel.Children.Add(actions);
         if (!face.GetProperty("installed").GetBoolean())
         {
             bool remembered = Organizer.GetProperty("remembered").EnumerateArray().Any(p => p.GetString() == path);
             if (OwnedResource(key) is string active)
-                panel.Children.Add(ActionButton("Deactivate…", () => ResourceAsync("deactivate", active)));
+                actions.Children.Add(ActionButton("Deactivate…", () => ResourceAsync("deactivate", active)));
             else
             {
-                panel.Children.Add(ActionButton("Activate temporarily…", () => ResourceAsync("activate", key)));
-                panel.Children.Add(ActionButton("Remove local file…", () => UnloadAsync(key, path)));
+                actions.Children.Add(ActionButton("Activate temporarily…", () => ResourceAsync("activate", key)));
+                actions.Children.Add(ActionButton("Remove local file…", () => UnloadAsync(key, path)));
             }
-            panel.Children.Add(remembered
+            actions.Children.Add(remembered
                 ? ActionButton("Forget path", () => OrganizeAsync(new { kind = "forget", path }))
                 : ActionButton("Remember file path…", () => RememberAsync(key, path)));
             if (remembered && state.GetProperty("reopen").GetBoolean())
-                panel.Children.Add(Caption("Reopens at launch. Adjust in Collections."));
+                panel.Children.Add(Hint("Reopens at launch. Adjust in Collections."));
         }
         return Card(panel);
     }
