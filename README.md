@@ -72,6 +72,13 @@ Open the issue count for skipped files and save errors. Refresh after changing f
 
 If activation fails, verify the font is trusted, valid and licensed for this use. Some apps maintain their own font catalog or prefer an installed face with the same name. If deactivation fails, close the consuming applications and retry. An abnormal shutdown can leave a temporary resource in the current Windows session; signing out clears session resources.
 
+## App updates
+
+**App updates > Check for updates** compares this copy with the latest stable release on GitHub.
+Turn on **Check automatically** for daily checks while the app is open and an in-app notice for each new version.
+Checks are optional and off by default. They request only this app's public release address, never upload
+your files or install anything. Check preferences and results are saved locally.
+
 ## Worksets and offline guide
 
 Open **Worksets** from the sidebar or press **Ctrl+Alt+J**. Search page names,
