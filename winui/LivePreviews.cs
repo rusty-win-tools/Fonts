@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -17,15 +16,29 @@ public sealed partial class MainWindow
     private readonly StackPanel libraryEditor = new() { Spacing = 8 };
     private readonly ContentControl librarySample = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private readonly ContentControl specimenSample = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
-    private readonly ContentControl librarySize = new(), specimenSize = new();
+    private readonly ContentControl librarySize = new()
+    {
+        HorizontalContentAlignment = HorizontalAlignment.Stretch, MaxWidth = 140, HorizontalAlignment = HorizontalAlignment.Left
+    };
+    private readonly ContentControl specimenSize = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private readonly DropDownButton quickSamples = new() { Content = "Samples" };
     private bool filterChanged, readingCard;
     private int cardGeneration;
 
     private void BindLivePreviews()
     {
-        libraryEditor.Children.Add(librarySample);
-        libraryEditor.Children.Add(Strip(librarySize, quickSamples, ActionButton("Save text", SaveSampleAsync)));
+        var actions = RustyUi.Toolbar(quickSamples, ActionButton("Save text", SaveSampleAsync));
+        actions.VerticalAlignment = VerticalAlignment.Bottom;
+        libraryEditor.Children.Add(RustyUi.Inset(Column(librarySample, WithActions(librarySize, actions, 312))));
+        PageSurface.SizeChanged += (_, args) =>
+        {
+            if (args.PreviousSize.Width <= 0 || args.NewSize.Width == args.PreviousSize.Width) return;
+            if (view is View.Library or View.Specimen or View.Compare && (HasFace || comparisons.Count != 0))
+            {
+                liveClock.Stop();
+                liveClock.Start();
+            }
+        };
         liveClock.Tick += async (_, _) =>
         {
             if (busy) return;
@@ -59,7 +72,8 @@ public sealed partial class MainWindow
                 {
                     try
                     {
-                        var result = await RequestSwatchAsync(key, SampleSize, 1, 264);
+                        var result = await RequestSwatchAsync(key, SampleSize, 1,
+                            PreviewWidth(image.ActualWidth > 0 ? image.ActualWidth : 264));
                         if (generation == cardGeneration && image.IsLoaded)
                             image.Source = await BitmapAsync(result.GetProperty("image"));
                     }
@@ -143,8 +157,8 @@ public sealed partial class MainWindow
         string origin = item.GetProperty("active").GetBoolean() ? "Active" : Text(item, "source");
         string variable = item.GetProperty("variable").GetBoolean() ? " · Variable" : "";
         string mono = item.GetProperty("mono").GetBoolean() ? " · Mono" : "";
-        var favorite = IconButton(starred ? "\uE735" : "\uE734", starred ? "Remove favorite" : "Favorite");
-        var compare = IconButton(Compared(key) ? "\uE73E" : "\uE710", Compared(key) ? "Remove comparison" : "Add to comparison");
+        var favorite = IconButton(starred ? "\uE735" : "\uE734", starred ? $"Remove {title} from favorites" : $"Favorite {title}");
+        var compare = IconButton(Compared(key) ? "\uE73E" : "\uE710", Compared(key) ? $"Remove {title} from comparison" : $"Add {title} to comparison");
         favorite.Click += async (_, _) => await GuardAsync(() => OrganizeAsync(new { kind = "favorite", key }));
         compare.Click += async (_, _) => await GuardAsync(() => ToggleComparisonAsync(item));
         var image = new Image { Height = Math.Ceiling(SampleSize * 1.42), Stretch = Stretch.Uniform };
@@ -156,15 +170,14 @@ public sealed partial class MainWindow
             cardClock.Start();
         };
         image.Unloaded += (_, _) => pendingCards.Remove(image);
-        var swatch = new Border
-        {
-            Child = image, CornerRadius = new(5), Padding = new(3),
-            Background = new SolidColorBrush(reverse.IsChecked == true ? Colors.Black : Colors.White)
-        };
-        var card = Column(Row(favorite, Label(title), compare),
-            Caption($"{origin} · {item.GetProperty("weight")} · {item.GetProperty("outline")}{variable}{mono}"), swatch);
-        card.Width = 264;
-        card.Margin = new(0, 4, 0, 4);
+        var swatch = RustyUi.Inset(image);
+        swatch.Padding = new Thickness(3);
+        swatch.Visibility = ShowIf(!string.IsNullOrWhiteSpace(SampleText));
+        var name = RustyUi.Cell(title);
+        name.Style = StyleFor("SectionTitle");
+        var info = RustyUi.Cell($"{origin} · {item.GetProperty("weight")} · {item.GetProperty("outline")}{variable}{mono}", muted: true);
+        var count = RustyUi.Cell($"{item.GetProperty("glyphs")} glyphs", numeric: true, muted: true);
+        var card = Column(Row(favorite, name, compare), swatch, RustyUi.Cells((info, 2), (count, 1)));
         card.Spacing = 4;
         AutomationProperties.SetName(card, title);
         ToolTipService.SetToolTip(card, $"{Text(item, "path")}\n{item.GetProperty("glyphs")} glyphs");
@@ -201,7 +214,9 @@ public sealed partial class MainWindow
         var next = IconButton("\uE76C", "Next filtered face (Alt+Right)");
         previous.Click += async (_, _) => await GuardAsync(() => StepAsync(-1));
         next.Click += async (_, _) => await GuardAsync(() => StepAsync(1));
-        return Row(Strip(previous, next), Label(title), Navigate(other == View.Specimen ? "Specimen" : "Glyphs", other));
+        var name = RustyUi.Cell(title);
+        name.Style = StyleFor("SectionTitle");
+        return Row(RustyUi.Toolbar(previous, next), name, Navigate(other == View.Specimen ? "Specimen" : "Glyphs", other));
     }
 
     partial void OnPreviewClosed()

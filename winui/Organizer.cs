@@ -13,7 +13,7 @@ public sealed partial class MainWindow
     private Task OrganizeAsync(object change) => WorkAsync("Saving organizer…", async () =>
     {
         Receive(await CallAsync(new { op = "organize", change }));
-        Notify("Saved in the local Fonts preview profile.", InfoBarSeverity.Success);
+        Notify("Saved in the local Fonts profile.", InfoBarSeverity.Success);
     });
 
     private Task ReopenAsync() => WorkAsync("Reopening selected paths…", () => IndexAsync("remembered", []));
@@ -45,7 +45,7 @@ public sealed partial class MainWindow
     {
         bool startup = state.GetProperty("reopen").GetBoolean();
         if (!await ConfirmAsync("Remember this font path?",
-            $"{path}\n\nThis stores the local path in the Fonts preview profile. " +
+            $"{path}\n\nThis stores the local path in the Fonts profile. " +
             (startup ? "Fonts will read this file at launch." : "Reopen it from Collections, or enable reopening at launch there.") +
             " It will never activate automatically.", "Remember")) return;
         await OrganizeAsync(new { kind = "remember", key });
@@ -61,54 +61,69 @@ public sealed partial class MainWindow
 
     private async Task DrawCollectionsAsync()
     {
-        var panel = Column(Heading("Collections & favorites"), Paragraph(
-            "Faces are matched by file contents and face index, even if you move them. Add files again or index installed fonts to reconnect stored memberships."));
+        var panel = Column();
         if (state.GetProperty("protected").GetString() is string warning)
             panel.Children.Add(Card(Column(Heading("Read-only organizer"), Paragraph(warning),
                 ActionButton("Preserve file and reset…", ArchiveAsync))));
-        var name = new TextBox { Header = "Collection name", Text = collectionName, MaxLength = 48, PlaceholderText = "Project or purpose" };
+        var name = new TextBox { Header = "New name", Text = collectionName, MaxLength = 48, PlaceholderText = "Project or purpose" };
+        AutomationProperties.SetName(name, "Name for a new or renamed collection");
         name.TextChanged += (_, _) => collectionName = name.Text;
         var group = new ComboBox
         {
             Header = "Collection", ItemsSource = Groups.EnumerateArray().Select(g => Text(g, "name")).ToArray(),
-            PlaceholderText = "Create a collection", HorizontalAlignment = HorizontalAlignment.Stretch
+            PlaceholderText = "No collections", MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Stretch
         };
         var membership = new StackPanel { Spacing = 10 };
         async Task UpdateGroupAsync()
         {
             membership.Children.Clear();
             int index = group.SelectedIndex;
-            if (index < 0) return;
+            if (index < 0)
+            {
+                membership.Children.Add(Hint("Enter a name and choose Create. Use Collect on a face to add it to your collection."));
+                return;
+            }
             selectedCollection = index;
             var entries = Groups[index].GetProperty("members");
             int connected = entries.EnumerateArray().Count(e => loaded.Contains(e.GetString() ?? ""));
-            membership.Children.Add(Paragraph($"{connected} of {entries.GetArrayLength()} members currently indexed."));
-            var actions = Strip(ActionButton("Browse", () => ShowCollectionAsync(index)), ActionButton("Rename", () => NameAsync(index, name.Text)),
+            var actions = RustyUi.Toolbar(ActionButton("Browse", () => ShowCollectionAsync(index)), ActionButton("Rename", () => NameAsync(index, name.Text)),
                 ActionButton("Delete…", () => DeleteCollectionAsync(index)));
-            membership.Children.Add(actions);
+            membership.Children.Add(WithActions(Hint($"{connected} of {entries.GetArrayLength()} members indexed"), actions, 460));
             if (HasFace && selected is string key)
             {
                 bool member = entries.EnumerateArray().Any(e => e.GetString() == key);
-                membership.Children.Add(Paragraph($"Selected: {Text(face, "title")}"));
-                membership.Children.Add(ActionButton(member ? "Remove selected face" : "Add selected face",
-                    () => OrganizeAsync(new { kind = "membership", index, keys = new[] { key }, remove = member })));
+                var change = ActionButton(member ? "Remove selected face" : "Add selected face",
+                    () => OrganizeAsync(new { kind = "membership", index, keys = new[] { key }, remove = member }));
+                membership.Children.Add(RustyUi.Inset(WithActions(Paragraph($"Selected: {Text(face, "title")}"), change, 410)));
             }
             if (comparisons.Count > 0)
                 membership.Children.Add(ActionButton($"Add comparison ({comparisons.Count})", () => OrganizeAsync(new
                 {
                     kind = "membership", index, keys = comparisons.Select(c => c.Key).ToArray(), remove = false
                 })));
-            if (connected == 0) return;
+            if (connected == 0)
+            {
+                membership.Children.Add(Hint(entries.GetArrayLength() == 0
+                    ? "This collection has no members yet. Choose Collect in Library to add faces."
+                    : "Add the files again or index installed fonts to reconnect these members."));
+                return;
+            }
             var result = await CallAsync(new { op = "find", query = "", source = index + 5,
                 style = 0, script = 0, sort = 0, page = memberPage });
             memberPage = result.GetProperty("page").GetInt32();
-            var members = new ListView { MaxHeight = 230, IsItemClickEnabled = true };
+            var members = new ListView { MaxHeight = 292, IsItemClickEnabled = true, ItemContainerStyle = StyleFor("ResultItem") };
             AutomationProperties.SetName(members, "Open a collection member in Specimen");
+            static Grid MemberRow(string title, string source, string glyphs, bool header = false) =>
+                RustyUi.Cells((RustyUi.Cell(title, muted: header), 2.4),
+                    (RustyUi.Cell(source, muted: true), 1.15), (RustyUi.Cell(glyphs, numeric: true, muted: header), 1));
+            var labels = MemberRow("Face", "Source", "Glyphs", true);
+            labels.Margin = new Thickness(12, 4, 14, 0);
+            membership.Children.Add(labels);
             foreach (var item in result.GetProperty("items").EnumerateArray())
             {
-                var entry = Column(Label(Text(item, "title")), Caption($"{Text(item, "source")} · {item.GetProperty("glyphs")} glyphs"));
-                entry.Spacing = 3;
+                var entry = MemberRow(Text(item, "title"), Text(item, "source"), $"{item.GetProperty("glyphs").GetInt32():N0}");
                 entry.Tag = Text(item, "key");
+                AutomationProperties.SetName(entry, $"{Text(item, "title")}, {Text(item, "source")}, {item.GetProperty("glyphs")} glyphs");
                 members.Items.Add(entry);
                 if (Text(item, "key") == selected) members.SelectedItem = entry;
             }
@@ -125,7 +140,9 @@ public sealed partial class MainWindow
             later.IsEnabled = memberPage + 1 < count;
             earlier.Click += async (_, _) => { memberPage--; await GuardAsync(RefreshAsync); };
             later.Click += async (_, _) => { memberPage++; await GuardAsync(RefreshAsync); };
-            membership.Children.Add(Strip(earlier, Caption($"Page {memberPage + 1} of {count}"), later));
+            var page = RustyUi.Cell($"Page {memberPage + 1} of {count}", muted: true);
+            page.TextAlignment = TextAlignment.Center;
+            membership.Children.Add(Row(earlier, page, later));
         }
         group.SelectedIndex = Math.Min(selectedCollection, Groups.GetArrayLength() - 1);
         group.SelectionChanged += async (_, _) =>
@@ -136,29 +153,47 @@ public sealed partial class MainWindow
             await GuardAsync(RefreshAsync);
         };
         await UpdateGroupAsync();
-        panel.Children.Add(Card(Column(Pair(group, name), Strip(ActionButton("Create", () => NameAsync(null, name.Text), true),
-            ActionButton($"Browse favorites ({Organizer.GetProperty("favorites").GetArrayLength()})", () => ShowCollectionAsync(null))), membership)));
-        var files = new ListView { MaxHeight = 210, SelectionMode = ListViewSelectionMode.Single };
+        var favorites = ActionButton($"Browse favorites ({Organizer.GetProperty("favorites").GetArrayLength()})", () => ShowCollectionAsync(null));
+        var create = ActionButton("Create", () => NameAsync(null, name.Text), true);
+        create.VerticalAlignment = VerticalAlignment.Bottom;
+        var organizer = Card(Column(WithActions(Heading("Manage faces"), favorites, 360),
+            Hint("Membership follows file contents and face index, even when you move a font."),
+            RustyUi.Pair(group, WithActions(name, create, 216), 425, .8), membership));
+        organizer.VerticalAlignment = VerticalAlignment.Top;
+        var files = new ListView { MaxHeight = 210, SelectionMode = ListViewSelectionMode.Single, ItemContainerStyle = StyleFor("ResultItem") };
         AutomationProperties.SetName(files, "Remembered local font paths");
         files.ItemsSource = Organizer.GetProperty("remembered").EnumerateArray().Select(p => p.GetString()).ToArray();
-        var paths = Column(Heading("Remembered paths"),
-            Paragraph("Paths are stored in plain text only when requested. Reopen them here, or choose Index installed to refresh Windows fonts and these files. Activation is never restored."));
+        var paths = Column(Heading($"Remembered paths ({files.Items.Count})"),
+            Hint("Paths are saved in plain text only when requested. Index installed refreshes Windows fonts and these files. Activation is never restored."));
         bool startup = state.GetProperty("reopen").GetBoolean();
         if (startup || files.Items.Count > 0)
-            paths.Children.Add(ActionButton(startup ? "Stop reopening at launch" : "Reopen remembered files at launch…",
+            paths.Children.Add(ActionButton(startup ? "Stop reopening at launch" : "Reopen at launch…",
                 () => SetStartupAsync(!startup)));
-        if (files.Items.Count == 0) paths.Children.Add(Caption("No local paths saved."));
+        if (files.Items.Count == 0) paths.Children.Add(Hint("Choose Remember file path on a local face to reopen it here."));
         else
         {
             paths.Children.Add(files);
-            paths.Children.Add(Strip(ActionButton("Reopen saved paths", ReopenAsync), ActionButton("Forget path", () =>
+            var selectedPath = Hint("");
+            selectedPath.Visibility = Visibility.Collapsed;
+            selectedPath.IsTextSelectionEnabled = true;
+            paths.Children.Add(selectedPath);
+            var forget = ActionButton("Forget path", () =>
             {
                 if (files.SelectedItem is not string path) throw new InvalidOperationException("Choose a path first.");
                 return OrganizeAsync(new { kind = "forget", path });
-            })));
+            });
+            forget.IsEnabled = false;
+            files.SelectionChanged += (_, _) =>
+            {
+                selectedPath.Text = files.SelectedItem as string ?? "";
+                selectedPath.Visibility = ShowIf(files.SelectedItem is string);
+                forget.IsEnabled = files.SelectedItem is string;
+            };
+            paths.Children.Add(RustyUi.Toolbar(ActionButton("Reopen saved paths", ReopenAsync), forget));
         }
-        panel.Children.Add(Card(paths));
-        var saved = Column(Heading("Saved specimens"), Paragraph("Choose a specimen from the sample list on Specimen or Compare."));
+        var saved = Column(Heading($"Saved specimens ({Samples.GetArrayLength()})"),
+            Hint(Samples.GetArrayLength() == 0 ? "Use Save text in Library, Specimen or Compare to reuse custom samples."
+                : "Choose a saved sample in Library, Specimen or Compare."));
         foreach (var (text, index) in Samples.EnumerateArray().Select((s, i) => (s.GetString() ?? "", i)))
         {
             var excerpt = Paragraph(text);
@@ -166,11 +201,11 @@ public sealed partial class MainWindow
             excerpt.TextTrimming = TextTrimming.CharacterEllipsis;
             saved.Children.Add(Row(new FontIcon { Glyph = "\uE8D2" }, excerpt, ActionButton("Remove…", async () =>
             {
-                if (await ConfirmAsync("Remove saved specimen?", "This removes the saved text from this preview profile.", "Remove"))
+                if (await ConfirmAsync("Remove saved specimen?", "This removes the saved text from the local Fonts profile.", "Remove"))
                     await OrganizeAsync(new { kind = "remove_sample", index });
             })));
         }
-        panel.Children.Add(Card(saved));
+        panel.Children.Add(RustyUi.Pair(organizer, Column(Card(paths), Card(saved)), 837, 1.35));
         if (state.GetProperty("failures").GetInt32() > 0)
         {
             var issues = string.Join("\n\n", state.GetProperty("issues").EnumerateArray().Select(i => i.GetString()));
@@ -223,33 +258,45 @@ public sealed partial class MainWindow
 
     private void DrawActive()
     {
-        var panel = Column(Heading($"{Resources.GetArrayLength()} active files"),
-            Paragraph("Only files temporarily activated by this window are listed. Other applications may need to be reopened to refresh. Close dependent documents before deactivating."));
-        panel.Children.Add(ActionButton("Browse local files", () =>
+        int count = Resources.GetArrayLength();
+        var tools = RustyUi.Toolbar(ActionButton("Browse local files", () =>
         {
             ResetFilters();
             source.SelectedIndex = 2;
             GoTo((int)View.Library);
             return Task.CompletedTask;
         }));
+        if (count > 0) tools.Children.Add(ActionButton("Deactivate all…", () => ResourceAsync("release", null)));
+        var panel = Column(WithActions(Heading(count == 1 ? "1 active file" : $"{count} active files"), tools),
+            Hint("Only files activated by this window are listed. Reopen other apps to refresh their fonts. Close dependent documents before deactivating."));
         if (selected is string current && HasFace && !face.GetProperty("installed").GetBoolean() && OwnedResource(current) == null)
-            panel.Children.Add(ActionButton($"Activate selected · {Text(face,"title")}…", () => ResourceAsync("activate", current)));
-        if (Resources.GetArrayLength() == 0)
-            panel.Children.Add(Card(Column(Heading("Browsing is private"), Paragraph(
-                "Preview a trusted local file, verify its source and license, then select Activate temporarily to use it in other Windows applications."),
-                Navigate("Browse library", View.Library))));
+            panel.Children.Add(RustyUi.Inset(WithActions(Paragraph($"Selected: {Text(face, "title")}"),
+                ActionButton("Activate selected…", () => ResourceAsync("activate", current)), 425)));
+        if (count == 0)
+        {
+            panel.Children.Add(RustyUi.Empty("\uE8D2", "Browsing does not activate fonts",
+                "Verify the source and license of a trusted local font. Choose Activate temporarily on its face details to use it in other Windows apps."));
+            panel.Children.Add(Navigate("Browse library", View.Library));
+        }
         else
         {
-            panel.Children.Add(ActionButton("Deactivate all…", () => ResourceAsync("release", null)));
+            var entries = Column();
             foreach (var active in Resources.EnumerateArray())
             {
                 string key = Text(active, "key");
                 var inspect = ActionButton("Inspect", () => { OpenFace(key, View.Specimen); return Task.CompletedTask; });
                 inspect.IsEnabled = loaded.Contains(key);
-                panel.Children.Add(Card(Column(Heading(Text(active, "title")),
-                    Paragraph($"{active.GetProperty("count")} resources  ·  {Text(active, "path")}"),
-                    Strip(inspect, ActionButton("Deactivate…", () => ResourceAsync("deactivate", key))))));
+                var path = Hint(Text(active, "path"));
+                path.IsTextSelectionEnabled = true;
+                var identity = Column(FaceTitle(Text(active, "title")), path);
+                identity.Spacing = 3;
+                var resources = RustyUi.Cell($"{active.GetProperty("count")} resources", numeric: true);
+                var data = RustyUi.Cells((identity, 3), (resources, 1));
+                var actions = RustyUi.Toolbar(inspect, ActionButton("Deactivate…", () => ResourceAsync("deactivate", key)));
+                actions.VerticalAlignment = VerticalAlignment.Center;
+                entries.Children.Add(WithActions(data, actions, 645));
             }
+            panel.Children.Add(Card(entries));
         }
         activePage.Content = panel;
     }
